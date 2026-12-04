@@ -17,6 +17,7 @@ import {
   fetchStudentsWithFallback,
   getSchoolApiErrorMessage,
 } from "@/services/schoolService";
+import apiClient from "@/services/apiClient";
 
 const statusStyles: Record<
   ActivityStatus,
@@ -70,6 +71,9 @@ export default function SchoolActivityMonitoringPage() {
     null,
   );
   const [studentsError, setStudentsError] = useState<string | null>(null);
+  const [alertCount, setAlertCount] = useState(0);
+  const [notifyingAlerts, setNotifyingAlerts] = useState(false);
+  const [alertFeedback, setAlertFeedback] = useState("");
 
   const requestId = useRef(0);
 
@@ -78,10 +82,15 @@ export default function SchoolActivityMonitoringPage() {
 
     setIsLoading(true);
 
-    const [activitiesResult, studentsResult] = await Promise.allSettled([
+    const [activitiesResult, studentsResult, alertsResult] = await Promise.allSettled([
       fetchActivitiesWithFallback(),
       fetchStudentsWithFallback(),
+      apiClient.get("/schools/me/alerts"),
     ]);
+
+    if (alertsResult.status === "fulfilled") {
+      setAlertCount(Number(alertsResult.value.data?.totalAlerts ?? 0));
+    }
 
     // Ignore responses from older requests.
     if (currentRequestId !== requestId.current) return;
@@ -120,6 +129,24 @@ export default function SchoolActivityMonitoringPage() {
 
   const handleRetry = () => {
     void loadData();
+  };
+
+  const handleNotifyAlerts = async () => {
+    setNotifyingAlerts(true);
+    setAlertFeedback("");
+    try {
+      const res = await apiClient.post("/schools/me/alerts/notify");
+      const data = res.data;
+      setAlertFeedback(
+        data.emailConfigured
+          ? `Sent ${data.notifiedCount} engagement reminder email(s).`
+          : `Logged engagement alerts for ${data.totalFlagged} student(s). Email delivery requires configuring an SMTP/email provider.`
+      );
+    } catch {
+      setAlertFeedback("Failed to trigger engagement alerts.");
+    } finally {
+      setNotifyingAlerts(false);
+    }
   };
 
   const totalActivities = activities.length;
@@ -229,6 +256,27 @@ export default function SchoolActivityMonitoringPage() {
               </Link>
             </div>
           </section>
+
+          {(alertCount > 0 || alertFeedback) && (
+            <div className="mb-6 rounded-xl border border-amber-200 bg-amber-50 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div>
+                <p className="text-sm font-semibold text-amber-900">
+                  {alertCount} At-Risk or Inactive Student{alertCount === 1 ? "" : "s"} Flagged
+                </p>
+                <p className="text-xs text-amber-800 mt-0.5">
+                  {alertFeedback || "Trigger engagement reminders to nudge students who have fallen behind on logbook entries."}
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={notifyingAlerts || alertCount === 0}
+                onClick={handleNotifyAlerts}
+                className="shrink-0 rounded-lg bg-amber-700 px-4 py-2 text-xs font-semibold text-white hover:bg-amber-800 disabled:opacity-50"
+              >
+                {notifyingAlerts ? "Sending..." : "Send Engagement Reminder"}
+              </button>
+            </div>
+          )}
 
           {(activitiesError || studentsError) && (
             <div

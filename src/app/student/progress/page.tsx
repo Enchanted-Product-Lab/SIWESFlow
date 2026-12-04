@@ -5,7 +5,7 @@ import StudentLayout from "@/components/student/StudentLayout";
 import apiClient from "@/services/apiClient";
 import { 
   LineChart, CheckCircle2, Clock, Calendar, 
-  Award, AlertCircle, FileCheck, ArrowRight
+  Award, AlertCircle, FileCheck, ArrowRight, Download, Printer, ShieldAlert
 } from "lucide-react";
 import Link from "next/link";
 
@@ -39,13 +39,32 @@ export default function StudentProgressPage() {
   const [requesting, setRequesting] = useState(false);
   const [requestMsg, setRequestMsg] = useState("");
   const [requestErr, setRequestErr] = useState("");
+  const [alerts, setAlerts] = useState<Array<{ severity: string; title: string; body: string }>>([]);
+  const [experienceSummary, setExperienceSummary] = useState<{
+    student: {
+      fullName: string;
+      matricNumber: string;
+      department: string;
+      level: string;
+      schoolName: string;
+      companyName: string | null;
+      supervisorName: string | null;
+    };
+    skillBadges: Array<{ skill: string; count: number; tier: "GOLD" | "SILVER" | "BRONZE" }>;
+    highlights: Array<{ id: string; date: string; title: string; hoursWorked: number; learningOutcomes: string }>;
+  } | null>(null);
 
   const fetchProgress = async () => {
     try {
-      const [actRes, meRes] = await Promise.allSettled([
+      const [actRes, meRes, alertRes] = await Promise.allSettled([
         apiClient.get("/activities", { params: { pageSize: 100 } }),
         apiClient.get("/students/me"),
+        apiClient.get("/students/me/alerts"),
       ]);
+
+      if (alertRes.status === "fulfilled" && Array.isArray(alertRes.value.data?.messages)) {
+        setAlerts(alertRes.value.data.messages);
+      }
 
       const raw = actRes.status === "fulfilled" ? actRes.value.data : [];
       const list = Array.isArray(raw) ? raw : (Array.isArray(raw?.data) ? raw.data : []);
@@ -71,6 +90,8 @@ export default function StudentProgressPage() {
             completion: compData?.completion ?? null,
             requirements: compData?.requirements ?? null,
           });
+          const expRes = await apiClient.get(`/completions/students/${meRes.value.data.id}/experience-summary`);
+          setExperienceSummary(expRes.data);
         } catch {
           // fallback to activity-derived metrics
         }
@@ -117,6 +138,44 @@ export default function StudentProgressPage() {
     } finally {
       setRequesting(false);
     }
+  };
+
+  const handleDownloadReport = () => {
+    if (!experienceSummary) return;
+    const { student, skillBadges, highlights } = experienceSummary;
+    const lines = [
+      `# SIWES Experience Report & CV Summary`,
+      ``,
+      `**Name:** ${student.fullName}`,
+      `**Matriculation Number:** ${student.matricNumber}`,
+      `**Institution:** ${student.schoolName} (${student.department}, ${student.level})`,
+      `**Host Organisation:** ${student.companyName || "N/A"}`,
+      `**Industry Supervisor:** ${student.supervisorName || "N/A"}`,
+      `**Verified Hours:** ${stats.loggedHours} hours (${stats.completedWeeks} weeks)`,
+      completionInfo.completion?.certificateReference
+        ? `**Certificate Reference:** ${completionInfo.completion.certificateReference}`
+        : `**Completion Status:** ${completionInfo.completion?.status || "IN_PROGRESS"}`,
+      ``,
+      `## Verified Skill Badges`,
+      ...(skillBadges.length > 0
+        ? skillBadges.map((b) => `- **${b.skill}** (${b.tier}, ${b.count} approved entries)`)
+        : [`- No approved skill entries recorded yet.`]),
+      ``,
+      `## Key Approved Highlights`,
+      ...(highlights.length > 0
+        ? highlights.map(
+            (h) =>
+              `- **${h.title}** (${h.hoursWorked} hrs, ${new Date(h.date).toLocaleDateString("en-GB")}): ${h.learningOutcomes}`
+          )
+        : [`- No approved highlights recorded yet.`]),
+    ];
+    const blob = new Blob([lines.join("\n")], { type: "text/markdown;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = `SIWES-Experience-Report-${student.matricNumber || "summary"}.md`;
+    link.click();
+    URL.revokeObjectURL(url);
   };
 
   const milestones = [
@@ -203,9 +262,17 @@ export default function StudentProgressPage() {
                   Completion Status: {completionInfo.completion.status.replace(/_/g, " ")}
                 </p>
                 {completionInfo.completion.certificateReference && (
-                  <p className="text-emerald-700 font-mono">
-                    Certificate Reference: {completionInfo.completion.certificateReference}
-                  </p>
+                  <div className="flex flex-wrap items-center gap-3">
+                    <p className="text-emerald-700 font-mono">
+                      Certificate Reference: {completionInfo.completion.certificateReference}
+                    </p>
+                    <Link
+                      href={`/verify-certificate?ref=${encodeURIComponent(completionInfo.completion.certificateReference)}`}
+                      className="text-xs font-semibold text-[#0015A4] underline hover:text-blue-900"
+                    >
+                      View Public Certificate
+                    </Link>
+                  </div>
                 )}
                 {completionInfo.completion.remarks && (
                   <p className="text-slate-600">Remarks: {completionInfo.completion.remarks}</p>
@@ -290,6 +357,84 @@ export default function StudentProgressPage() {
             <h3 className="text-2xl font-bold text-slate-900">Good Standing</h3>
             <p className="text-xs text-slate-400 mt-1">No attendance or conduct flags</p>
           </div>
+        </div>
+
+        {alerts.length > 0 && (
+          <div className="space-y-2">
+            {alerts.map((al, i) => (
+              <div
+                key={i}
+                className={`rounded-xl border px-4 py-3 flex items-start gap-3 ${
+                  al.severity === "HIGH"
+                    ? "bg-red-50 border-red-200 text-red-800"
+                    : "bg-amber-50 border-amber-200 text-amber-800"
+                }`}
+              >
+                <ShieldAlert className="h-5 w-5 shrink-0 mt-0.5" />
+                <div>
+                  <p className="text-sm font-semibold">{al.title}</p>
+                  <p className="text-xs mt-0.5">{al.body}</p>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+
+        <div className="bg-white rounded-2xl p-6 sm:p-8 border border-slate-200 shadow-sm">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 mb-5">
+            <div>
+              <h3 className="text-lg font-bold text-slate-900">Verified Skill Badges & Experience Report</h3>
+              <p className="text-xs text-slate-500 mt-0.5">
+                Earned automatically from supervisor-approved logbook activities.
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                disabled={!experienceSummary}
+                onClick={handleDownloadReport}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+              >
+                <Download className="h-3.5 w-3.5" />
+                Export CV / Report (.md)
+              </button>
+              <button
+                type="button"
+                onClick={() => window.print()}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-[#0015A4] px-3.5 py-2 text-xs font-semibold text-white hover:bg-blue-900"
+              >
+                <Printer className="h-3.5 w-3.5" />
+                Print Report
+              </button>
+            </div>
+          </div>
+
+          {experienceSummary && experienceSummary.skillBadges.length > 0 ? (
+            <div className="flex flex-wrap gap-2">
+              {experienceSummary.skillBadges.map((badge) => (
+                <span
+                  key={badge.skill}
+                  className={`inline-flex items-center gap-2 rounded-full px-3.5 py-1.5 text-xs font-semibold border ${
+                    badge.tier === "GOLD"
+                      ? "bg-amber-50 border-amber-300 text-amber-800"
+                      : badge.tier === "SILVER"
+                      ? "bg-slate-100 border-slate-300 text-slate-800"
+                      : "bg-orange-50 border-orange-200 text-orange-800"
+                  }`}
+                >
+                  <Award className="h-3.5 w-3.5" />
+                  <span>{badge.skill}</span>
+                  <span className="text-[10px] uppercase opacity-75">
+                    {badge.tier} ({badge.count})
+                  </span>
+                </span>
+              ))}
+            </div>
+          ) : (
+            <p className="text-xs text-slate-500">
+              No verified skill badges yet. Approved logbook entries with skills will appear here.
+            </p>
+          )}
         </div>
 
         <div className="bg-white rounded-2xl p-6 sm:p-8 border border-slate-200 shadow-sm">

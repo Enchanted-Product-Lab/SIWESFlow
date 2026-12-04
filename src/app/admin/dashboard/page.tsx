@@ -11,6 +11,8 @@ import {
   XCircle,
   LogOut,
   Loader2,
+  Users,
+  ScrollText,
 } from "lucide-react";
 import apiClient from "@/services/apiClient";
 
@@ -32,11 +34,35 @@ interface PaymentItem {
   createdAt: string;
 }
 
+interface AdminUserItem {
+  id: string;
+  email: string;
+  role: string;
+  isEmailVerified: boolean;
+  twoFactorEnabled: boolean;
+  isSuspended: boolean;
+  suspendedReason?: string | null;
+  createdAt: string;
+}
+
+interface AuditLogItem {
+  id: string;
+  actorEmail?: string | null;
+  actorRole?: string | null;
+  action: string;
+  entityType?: string | null;
+  entityId?: string | null;
+  createdAt: string;
+}
+
 export default function AdminDashboardPage() {
   const router = useRouter();
   const [loading, setLoading] = useState(true);
   const [verifications, setVerifications] = useState<VerificationItem[]>([]);
   const [payments, setPayments] = useState<PaymentItem[]>([]);
+  const [users, setUsers] = useState<AdminUserItem[]>([]);
+  const [auditLogs, setAuditLogs] = useState<AuditLogItem[]>([]);
+  const [userSearch, setUserSearch] = useState("");
   const [entityFilter, setEntityFilter] = useState<string>("");
   const [rejectReasonMap, setRejectReasonMap] = useState<Record<string, string>>({});
 
@@ -53,11 +79,15 @@ export default function AdminDashboardPage() {
     setLoading(true);
     setError("");
     try {
-      const [verRes, payRes] = await Promise.allSettled([
+      const [verRes, payRes, userRes, auditRes] = await Promise.allSettled([
         apiClient.get("/verifications/queue", {
           params: entityFilter ? { entityType: entityFilter, pageSize: 50 } : { pageSize: 50 },
         }),
         apiClient.get("/billing/payments", { params: { pageSize: 50 } }),
+        apiClient.get("/admin/users", {
+          params: userSearch.trim() ? { q: userSearch.trim(), limit: 50 } : { limit: 50 },
+        }),
+        apiClient.get("/admin/audit-logs", { params: { limit: 30 } }),
       ]);
 
       if (verRes.status === "fulfilled") {
@@ -72,12 +102,18 @@ export default function AdminDashboardPage() {
           : payRes.value.data?.data ?? [];
         setPayments(list);
       }
+      if (userRes.status === "fulfilled" && Array.isArray(userRes.value.data)) {
+        setUsers(userRes.value.data);
+      }
+      if (auditRes.status === "fulfilled" && Array.isArray(auditRes.value.data)) {
+        setAuditLogs(auditRes.value.data);
+      }
     } catch {
       setError("Failed to load admin dashboard.");
     } finally {
       setLoading(false);
     }
-  }, [entityFilter]);
+  }, [entityFilter, userSearch]);
 
   useEffect(() => {
     void loadData();
@@ -174,6 +210,24 @@ export default function AdminDashboardPage() {
       setFeedback("Mandatory Admin 2FA enabled on your account.");
     } catch (err: any) {
       setError(err?.response?.data?.error || "Invalid 6-digit code.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleToggleSuspend = async (userId: string, currentlySuspended: boolean) => {
+    setBusy(true);
+    setError("");
+    setFeedback("");
+    try {
+      const endpoint = currentlySuspended
+        ? `/admin/users/${userId}/unsuspend`
+        : `/admin/users/${userId}/suspend`;
+      await apiClient.patch(endpoint, currentlySuspended ? {} : { reason: "Suspended via Platform Admin Portal" });
+      setFeedback(currentlySuspended ? "User account unsuspended." : "User account suspended.");
+      await loadData();
+    } catch (err: any) {
+      setError(err?.response?.data?.error || "Failed to update account status.");
     } finally {
       setBusy(false);
     }
@@ -395,6 +449,72 @@ export default function AdminDashboardPage() {
                   </div>
                 ))}
                 {payments.length === 0 && <p className="text-xs text-slate-500 py-2">No payment records found.</p>}
+              </div>
+            </section>
+
+            {/* User Management & Account Suspension */}
+            <section className="bg-white rounded-2xl border border-slate-200 p-6 shadow-sm space-y-4">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div className="flex items-center gap-2">
+                  <Users className="h-5 w-5 text-[#0015A4]" />
+                  <h2 className="text-lg font-bold">User Accounts ({users.length})</h2>
+                </div>
+                <input
+                  type="text"
+                  value={userSearch}
+                  onChange={(e) => setUserSearch(e.target.value)}
+                  placeholder="Filter by email..."
+                  className="border border-slate-300 rounded-lg px-3 py-1.5 text-xs w-full sm:w-64"
+                />
+              </div>
+
+              <div className="divide-y divide-slate-100">
+                {users.map((u) => (
+                  <div key={u.id} className="py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs">
+                    <div>
+                      <p className="font-semibold text-sm text-slate-900">{u.email}</p>
+                      <p className="text-slate-500">
+                        {u.role} · {u.isEmailVerified ? "Email Verified" : "Unverified"} ·{" "}
+                        {u.isSuspended ? "SUSPENDED" : "ACTIVE"}
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => handleToggleSuspend(u.id, u.isSuspended)}
+                      className={`px-3 py-1.5 rounded-lg font-medium text-white ${
+                        u.isSuspended ? "bg-emerald-600 hover:bg-emerald-700" : "bg-red-600 hover:bg-red-700"
+                      }`}
+                    >
+                      {u.isSuspended ? "Unsuspend" : "Suspend"}
+                    </button>
+                  </div>
+                ))}
+                {users.length === 0 && <p className="text-xs text-slate-500 py-2">No users matched.</p>}
+              </div>
+            </section>
+
+            {/* Security Audit Trail */}
+            <section className="bg-white rounded-2xl border border-slate-200 p-6 shadow-sm space-y-4">
+              <div className="flex items-center gap-2">
+                <ScrollText className="h-5 w-5 text-[#0015A4]" />
+                <h2 className="text-lg font-bold">Audit Trail ({auditLogs.length})</h2>
+              </div>
+
+              <div className="divide-y divide-slate-100">
+                {auditLogs.map((log) => (
+                  <div key={log.id} className="py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-1 text-xs">
+                    <div>
+                      <span className="font-semibold text-slate-800">{log.action}</span>
+                      {log.actorEmail && <span className="text-slate-500"> · {log.actorEmail}</span>}
+                      {log.entityType && <span className="text-slate-400"> ({log.entityType})</span>}
+                    </div>
+                    <span className="text-slate-400">
+                      {new Date(log.createdAt).toLocaleString("en-GB")}
+                    </span>
+                  </div>
+                ))}
+                {auditLogs.length === 0 && <p className="text-xs text-slate-500 py-2">No audit events recorded yet.</p>}
               </div>
             </section>
           </>
